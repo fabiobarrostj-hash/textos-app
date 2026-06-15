@@ -1044,6 +1044,75 @@ button {
   color: #92400e;
 }
 
+.export-button.descriptions {
+  background: #ede9fe;
+  color: #5b21b6;
+}
+
+.template-descriptions-section {
+  border-top: 1px solid #e2e8f0;
+  display: grid;
+  gap: 10px;
+  margin-top: 8px;
+  padding-top: 12px;
+}
+
+.template-section-title {
+  color: #64748b;
+  font-size: 0.82rem;
+  font-weight: 700;
+  margin: 0;
+}
+
+.template-option.descriptions {
+  background: #f5f3ff;
+  border-color: #ddd6fe;
+}
+
+.description-picker-modal {
+  max-width: 560px;
+}
+
+.description-picker-list {
+  display: grid;
+  gap: 8px;
+  max-height: 360px;
+  overflow-y: auto;
+}
+
+.description-picker-item {
+  align-items: center;
+  background: #fff;
+  border: 1px solid #e2e8f0;
+  border-radius: 12px;
+  display: grid;
+  gap: 10px;
+  grid-template-columns: auto 1fr auto;
+  padding: 10px 12px;
+}
+
+.description-picker-content {
+  display: grid;
+  gap: 2px;
+}
+
+.description-picker-content strong {
+  color: #111827;
+  font-size: 0.88rem;
+}
+
+.description-picker-content span {
+  color: #64748b;
+  font-size: 0.75rem;
+}
+
+.description-picker-delete {
+  background: #fee2e2;
+  color: #b91c1c;
+  font-size: 0.72rem;
+  padding: 6px 10px;
+}
+
 .preview-overlay {
   position: fixed;
   inset: 0;

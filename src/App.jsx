@@ -37,6 +37,7 @@ const emptyFormulaSuggestions = {
 
 const STORAGE_KEY = 'textos-app-documents';
 const TEMPLATES_STORAGE_KEY = 'textos-app-budget-templates';
+const DESCRIPTIONS_STORAGE_KEY = 'textos-app-budget-descriptions';
 const LOGO_IDEAL_WIDTH = 400;
 const LOGO_IDEAL_HEIGHT = 120;
 
@@ -127,6 +128,24 @@ const createBudgetTemplate = ({ name, logoText, logoImage, companyName, companyD
   companyDetails,
   updatedAt: new Date().toISOString(),
 });
+
+const normalizeSavedDescription = (item) => ({
+  id: item.id ?? crypto.randomUUID(),
+  description: String(item.description ?? '').trim(),
+  code: item.code ?? '',
+  unit: item.unit ?? '',
+  unitPrice: item.unitPrice ?? '0.00',
+  updatedAt: item.updatedAt ?? new Date().toISOString(),
+});
+
+const createRowsFromSavedDescriptions = (items) =>
+  items.map((item) => ({
+    ...createCommercialRow(),
+    description: item.description,
+    code: item.code,
+    unit: item.unit,
+    unitPrice: normalizeUnitPrice(item.unitPrice),
+  }));
 
 const createDocument = (type = 'text') => ({
   id: crypto.randomUUID(),
@@ -297,6 +316,22 @@ function App() {
       return [];
     }
   });
+  const [savedDescriptions, setSavedDescriptions] = useState(() => {
+    const storedDescriptions = localStorage.getItem(DESCRIPTIONS_STORAGE_KEY);
+
+    if (!storedDescriptions) {
+      return [];
+    }
+
+    try {
+      return JSON.parse(storedDescriptions).map(normalizeSavedDescription);
+    } catch {
+      return [];
+    }
+  });
+  const [showDescriptionPicker, setShowDescriptionPicker] = useState(false);
+  const [descriptionPickerMode, setDescriptionPickerMode] = useState('insert');
+  const [selectedDescriptionIds, setSelectedDescriptionIds] = useState([]);
   const [budgetBaseline, setBudgetBaseline] = useState('');
   const [editorBaseline, setEditorBaseline] = useState('');
   const [editingUnitPriceId, setEditingUnitPriceId] = useState(null);
@@ -360,6 +395,10 @@ function App() {
   useEffect(() => {
     localStorage.setItem(TEMPLATES_STORAGE_KEY, JSON.stringify(budgetTemplates));
   }, [budgetTemplates]);
+
+  useEffect(() => {
+    localStorage.setItem(DESCRIPTIONS_STORAGE_KEY, JSON.stringify(savedDescriptions));
+  }, [savedDescriptions]);
 
   useEffect(() => {
     if (selectedDocument?.type === 'budget' || selectedDocument?.type === 'order') {
@@ -694,6 +733,156 @@ function App() {
     setBudgetTemplates((currentTemplates) => [newTemplate, ...currentTemplates]);
     setTemplateNameDraft('');
     setShowSaveTemplateModal(false);
+  };
+
+  const upsertSavedDescriptionsFromRows = (rows) => {
+    const descriptionsToSave = rows
+      .map((row) => ({
+        description: String(row.description ?? '').trim(),
+        code: row.code ?? '',
+        unit: row.unit ?? '',
+        unitPrice: row.unitPrice ?? '0.00',
+      }))
+      .filter((row) => row.description);
+
+    if (descriptionsToSave.length === 0) {
+      return 0;
+    }
+
+    setSavedDescriptions((currentDescriptions) => {
+      const nextDescriptions = [...currentDescriptions];
+
+      descriptionsToSave.forEach((row) => {
+        const existingIndex = nextDescriptions.findIndex(
+          (item) =>
+            item.description.toLocaleLowerCase('pt-BR') ===
+            row.description.toLocaleLowerCase('pt-BR'),
+        );
+        const nextItem = normalizeSavedDescription({
+          ...(existingIndex >= 0 ? nextDescriptions[existingIndex] : {}),
+          ...row,
+        });
+
+        if (existingIndex >= 0) {
+          nextDescriptions[existingIndex] = nextItem;
+        } else {
+          nextDescriptions.unshift(nextItem);
+        }
+      });
+
+      return nextDescriptions;
+    });
+
+    return descriptionsToSave.length;
+  };
+
+  const handleSaveDescriptionsFromBudget = () => {
+    if (!selectedDocument?.commercialData) {
+      return;
+    }
+
+    const savedCount = upsertSavedDescriptionsFromRows(selectedDocument.commercialData.rows);
+
+    if (savedCount === 0) {
+      window.alert('Não há descrições para salvar.');
+      return;
+    }
+
+    window.alert(`${savedCount} descrição(ões) salva(s).`);
+  };
+
+  const openDescriptionPicker = (mode) => {
+    setDescriptionPickerMode(mode);
+    setSelectedDescriptionIds([]);
+    setShowDescriptionPicker(true);
+  };
+
+  const toggleDescriptionSelection = (descriptionId) => {
+    setSelectedDescriptionIds((currentIds) =>
+      currentIds.includes(descriptionId)
+        ? currentIds.filter((id) => id !== descriptionId)
+        : [...currentIds, descriptionId],
+    );
+  };
+
+  const handleDeleteSavedDescription = (descriptionId) => {
+    setSavedDescriptions((currentDescriptions) =>
+      currentDescriptions.filter((item) => item.id !== descriptionId),
+    );
+    setSelectedDescriptionIds((currentIds) => currentIds.filter((id) => id !== descriptionId));
+  };
+
+  const handleCreateBudgetWithSavedDescriptions = (items) => {
+    const newDocument = createDocument('budget');
+    newDocument.commercialData.rows = createRowsFromSavedDescriptions(items);
+
+    setDocuments((currentDocuments) => [newDocument, ...currentDocuments]);
+    setCurrentPage('budget');
+    setSearchTerm('');
+    setShowHistory(false);
+    setSelectedId(newDocument.id);
+    setShowTemplatePicker(false);
+    setShowDescriptionPicker(false);
+    setSelectedDescriptionIds([]);
+  };
+
+  const handleInsertSelectedDescriptions = () => {
+    const selectedItems = savedDescriptions.filter((item) =>
+      selectedDescriptionIds.includes(item.id),
+    );
+
+    if (selectedItems.length === 0) {
+      window.alert('Selecione pelo menos uma descrição.');
+      return;
+    }
+
+    if (descriptionPickerMode === 'create') {
+      if (!confirmDocumentLeave()) {
+        return;
+      }
+
+      handleCreateBudgetWithSavedDescriptions(selectedItems);
+      return;
+    }
+
+    if (!selectedDocument?.commercialData) {
+      return;
+    }
+
+    const currentRows = selectedDocument.commercialData.rows.filter(
+      (row) => row.description || row.code || row.quantity || row.unit,
+    );
+
+    updateCommercialData({
+      rows: [...currentRows, ...createRowsFromSavedDescriptions(selectedItems)],
+    });
+    setShowDescriptionPicker(false);
+    setSelectedDescriptionIds([]);
+  };
+
+  const applySavedDescriptionToRow = (rowId, descriptionValue) => {
+    const normalizedDescription = String(descriptionValue ?? '').trim();
+    const matchedDescription = savedDescriptions.find(
+      (item) => item.description === normalizedDescription,
+    );
+
+    if (!matchedDescription || !selectedDocument?.commercialData) {
+      return;
+    }
+
+    const updatedRows = selectedDocument.commercialData.rows.map((row) =>
+      row.id === rowId
+        ? {
+            ...row,
+            description: matchedDescription.description,
+            code: matchedDescription.code,
+            unit: matchedDescription.unit,
+            unitPrice: normalizeUnitPrice(matchedDescription.unitPrice),
+          }
+        : row,
+    );
+
+    updateCommercialData({ rows: updatedRows });
   };
 
   const handleCreateNote = () => {
@@ -1638,8 +1827,23 @@ function App() {
                         )}
                         {selectedDocument.commercialData.visibleColumns.includes('description') && (
                           <td className="column-description sticky-col-description">
+                            {selectedDocument?.type === 'budget' && savedDescriptions.length > 0 && (
+                              <datalist id="budget-saved-descriptions">
+                                {savedDescriptions.map((item) => (
+                                  <option key={item.id} value={item.description} />
+                                ))}
+                              </datalist>
+                            )}
                             <input
                               className="cell-input cell-expand"
+                              list={
+                                selectedDocument?.type === 'budget' && savedDescriptions.length > 0
+                                  ? 'budget-saved-descriptions'
+                                  : undefined
+                              }
+                              onBlur={(event) =>
+                                applySavedDescriptionToRow(row.id, event.target.value)
+                              }
                               onChange={(event) =>
                                 updateCommercialRow(row.id, 'description', event.target.value)
                               }
@@ -1748,6 +1952,20 @@ function App() {
                           type="button"
                         >
                           Salvar modelo
+                        </button>
+                        <button
+                          className="export-button descriptions"
+                          onClick={handleSaveDescriptionsFromBudget}
+                          type="button"
+                        >
+                          Salvar descrições
+                        </button>
+                        <button
+                          className="export-button descriptions"
+                          onClick={() => openDescriptionPicker('insert')}
+                          type="button"
+                        >
+                          Inserir descrições
                         </button>
                       </>
                     )}
@@ -2091,7 +2309,93 @@ function App() {
               {budgetTemplates.length === 0 && (
                 <p className="template-empty">Nenhum modelo salvo ainda. Use &quot;Salvar modelo&quot; no editor.</p>
               )}
+
+              {savedDescriptions.length > 0 && (
+                <div className="template-descriptions-section">
+                  <p className="template-section-title">Descrições salvas</p>
+                  <button
+                    className="template-option descriptions"
+                    onClick={() => openDescriptionPicker('create')}
+                    type="button"
+                  >
+                    <strong>Usar descrições salvas</strong>
+                    <span>{savedDescriptions.length} descrição(ões) disponível(is)</span>
+                  </button>
+                </div>
+              )}
             </div>
+          </section>
+        </div>
+      )}
+
+      {showDescriptionPicker && (
+        <div className="preview-overlay" onClick={() => setShowDescriptionPicker(false)} role="presentation">
+          <section
+            aria-labelledby="description-picker-title"
+            className="preview-modal template-modal description-picker-modal"
+            onClick={(event) => event.stopPropagation()}
+            role="dialog"
+          >
+            <header className="preview-header">
+              <div>
+                <p className="preview-eyebrow">Descrições salvas</p>
+                <h2 id="description-picker-title">
+                  {descriptionPickerMode === 'create'
+                    ? 'Criar orçamento com descrições'
+                    : 'Inserir descrições'}
+                </h2>
+              </div>
+              <button className="preview-close" onClick={() => setShowDescriptionPicker(false)} type="button">
+                Fechar
+              </button>
+            </header>
+
+            <div className="description-picker-list">
+              {savedDescriptions.length === 0 && (
+                <p className="template-empty">Nenhuma descrição salva ainda.</p>
+              )}
+
+              {savedDescriptions.map((item) => (
+                <label className="description-picker-item" key={item.id}>
+                  <input
+                    checked={selectedDescriptionIds.includes(item.id)}
+                    onChange={() => toggleDescriptionSelection(item.id)}
+                    type="checkbox"
+                  />
+                  <span className="description-picker-content">
+                    <strong>{item.description}</strong>
+                    <span>
+                      {[item.code, item.unit, item.unitPrice !== '0.00' ? formatUnitPrice(item.unitPrice) : '']
+                        .filter(Boolean)
+                        .join(' · ') || 'Sem código/unidade/preço'}
+                    </span>
+                  </span>
+                  <button
+                    className="description-picker-delete"
+                    onClick={() => handleDeleteSavedDescription(item.id)}
+                    type="button"
+                  >
+                    Excluir
+                  </button>
+                </label>
+              ))}
+            </div>
+
+            <footer className="preview-actions preview-actions-three">
+              <button className="secondary-action-button" onClick={() => setShowDescriptionPicker(false)} type="button">
+                Cancelar
+              </button>
+              <button
+                className="export-button descriptions"
+                onClick={() => setSelectedDescriptionIds(savedDescriptions.map((item) => item.id))}
+                type="button"
+              >
+                Selecionar todas
+              </button>
+              <button className="primary-button" onClick={handleInsertSelectedDescriptions} type="button">
+                {descriptionPickerMode === 'create' ? 'Criar orçamento' : 'Inserir selecionadas'}
+              </button>
+            </footer>
           </section>
         </div>
       )}
