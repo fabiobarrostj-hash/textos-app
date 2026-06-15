@@ -216,6 +216,11 @@ button {
   color: #fff;
 }
 
+.home-card.text strong {
+  background: #eef2ff;
+  color: #4338ca;
+}
+
 .home-card.note strong {
   background: #fef3c7;
   color: #92400e;
@@ -486,6 +491,151 @@ button {
   color: #4338ca;
   font-size: 0.82rem;
   font-weight: 800;
+}
+
+.toolbar button.active {
+  background: #4338ca;
+  color: #fff;
+  box-shadow: 0 4px 14px rgba(67, 56, 202, 0.24);
+}
+
+.table-tools-cancel {
+  background: #f1f5f9;
+  color: #64748b;
+}
+
+.table-tools .formula-option {
+  display: grid;
+  gap: 2px;
+  width: 100%;
+  padding: 10px 12px;
+  border-radius: 12px;
+  background: #fff;
+  color: inherit;
+  text-align: left;
+}
+
+.table-tools .formula-option strong {
+  color: #111827;
+  font-size: 0.84rem;
+}
+
+.table-tools .formula-option span {
+  color: #64748b;
+  font-size: 0.72rem;
+  font-weight: 600;
+}
+
+.editor-table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 12px 0;
+}
+
+.editor-table th.column-header,
+.editor-table th.row-header,
+.editor-table th.table-corner {
+  background: #f1f5f9;
+  border: 1px solid #94a3b8;
+  color: #475569;
+  font-size: 0.75rem;
+  font-weight: 700;
+  padding: 6px 8px;
+  text-align: center;
+  user-select: none;
+  vertical-align: middle;
+  white-space: nowrap;
+}
+
+.editor-table th.table-corner {
+  min-width: 28px;
+  width: 28px;
+}
+
+.editor-table th.row-header {
+  min-width: 28px;
+  width: 28px;
+}
+
+.editor-table th.column-header {
+  min-width: 48px;
+}
+
+.editor-table td,
+.editor-table td.formula-cell {
+  border: 1px solid #94a3b8;
+  min-width: 48px;
+  min-height: 34px;
+  padding: 8px;
+  vertical-align: top;
+}
+
+.editor-table td.is-numeric {
+  color: #0f172a;
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.editor-table.is-picking-cells td.formula-cell:not(.is-formula-editing) {
+  cursor: cell;
+}
+
+.editor-table.is-picking-cells td.formula-cell:not(.is-formula-editing):hover {
+  background: #eef2ff;
+  outline: 2px solid #6366f1;
+}
+
+.editor-table td.formula-cell.is-formula-editing {
+  background: #fef9c3;
+  outline: 2px solid #eab308;
+}
+
+.editor-table td.formula-cell.formula-reference-picked {
+  background: #dcfce7;
+  outline: 2px solid #22c55e;
+}
+
+.editor-table td.has-formula:not(:focus) {
+  color: #4338ca;
+  font-weight: 700;
+}
+
+.formula-suggestions {
+  background: #fff;
+  border: 1px solid #cbd5e1;
+  border-radius: 10px;
+  box-shadow: 0 10px 24px rgba(15, 23, 42, 0.12);
+  list-style: none;
+  margin: 0;
+  max-height: 240px;
+  overflow-y: auto;
+  padding: 6px;
+  position: fixed;
+  z-index: 40;
+}
+
+.formula-suggestions li {
+  border-radius: 8px;
+  cursor: pointer;
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  padding: 8px 10px;
+}
+
+.formula-suggestions li:hover,
+.formula-suggestions li.active {
+  background: #eef2ff;
+}
+
+.formula-suggestions li strong {
+  color: #312e81;
+  font-size: 0.82rem;
+}
+
+.formula-suggestions li span {
+  color: #64748b;
+  font-size: 0.72rem;
 }
 
 .color-field input {
@@ -1045,6 +1195,64 @@ button {
   .preview-actions-three {
     grid-template-columns: repeat(3, minmax(0, 1fr));
   }
+}
+
+.text-export-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-right: auto;
+}
+
+.text-preview-modal {
+  max-width: 920px;
+}
+
+.text-preview-document {
+  padding: 0 4px;
+}
+
+.text-preview-title {
+  color: #111827;
+  font-size: 1.35rem;
+  margin: 0 0 16px;
+}
+
+.text-preview-content {
+  color: #111827;
+  font-size: 1rem;
+  line-height: 1.6;
+}
+
+.text-preview-content h1,
+.text-preview-content h2,
+.text-preview-content h3 {
+  color: #111827;
+  margin: 0 0 12px;
+}
+
+.text-preview-content p {
+  margin: 0 0 12px;
+}
+
+.text-preview-content blockquote {
+  border-left: 4px solid #cbd5e1;
+  color: #475569;
+  margin: 0 0 12px;
+  padding-left: 12px;
+}
+
+.text-preview-content table.export-table {
+  border-collapse: collapse;
+  margin: 12px 0;
+  width: 100%;
+}
+
+.text-preview-content table.export-table td {
+  border: 1px solid #94a3b8;
+  min-width: 48px;
+  padding: 8px;
+  vertical-align: top;
 }
 
 .template-modal {

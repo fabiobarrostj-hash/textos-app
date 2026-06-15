@@ -1,6 +1,39 @@
 import { useEffect, useMemo, useRef, useState } from 'react';
 import CommercialPreview from './CommercialPreview.jsx';
+import TextPreview from './TextPreview.jsx';
 import { exportCommercialExcel, exportCommercialPdf } from './commercialExport.js';
+import { exportTextExcel, exportTextPdf, getTextExportData } from './textExport.js';
+import {
+  applyFormulaSuggestion,
+  applyTableCellFormula,
+  buildEditorTableHtml,
+  canPickCellReference,
+  commitTableCellFormula,
+  excelFunctions,
+  getActiveTableCell,
+  getCellRawText,
+  getColumnLetterForCell,
+  getFormulaSuggestions,
+  getTableCellPosition,
+  insertCellReferenceInFormula,
+  isFormula,
+  isIncompleteFormula,
+  prepareTableCellForEdit,
+  processTableCellPaste,
+  refreshTableFormulas,
+  setFormulaCellCaretAtEnd,
+  updateFormulaPickMode,
+  upgradeEditorTable,
+} from './tableFormula.js';
+
+const emptyFormulaSuggestions = {
+  open: false,
+  items: [],
+  activeIndex: 0,
+  top: 0,
+  left: 0,
+  width: 0,
+};
 
 const STORAGE_KEY = 'textos-app-documents';
 const TEMPLATES_STORAGE_KEY = 'textos-app-budget-templates';
@@ -108,7 +141,7 @@ const createDocument = (type = 'text') => ({
           : 'Texto sem titulo',
   content: '',
   commercialData: type === 'budget' || type === 'order' ? createCommercialData() : null,
-  saved: type !== 'budget',
+  saved: !needsExplicitSave(type),
   reminderDate: null,
   updatedAt: new Date().toISOString(),
 });
@@ -171,6 +204,16 @@ const serializeBudgetDocument = (document) =>
     commercialData: document.commercialData,
   });
 
+const serializeEditorDocument = (document) =>
+  JSON.stringify({
+    title: document.title,
+    content: document.content,
+    reminderDate: document.reminderDate,
+  });
+
+const needsExplicitSave = (type) =>
+  type === 'budget' || type === 'text' || type === 'note' || type === 'order';
+
 const getCommercialTotal = (row) => {
   const quantity = Number(String(row.quantity).replace(',', '.')) || 0;
   const unitPrice = getUnitPriceNumber(row.unitPrice);
@@ -200,7 +243,7 @@ function App() {
     const savedDocuments = localStorage.getItem(STORAGE_KEY);
 
     if (!savedDocuments) {
-      return [createDocument()];
+      return [];
     }
 
     try {
@@ -213,23 +256,31 @@ function App() {
           document.type === 'budget' || document.type === 'order'
             ? { ...createCommercialData(), ...document.commercialData }
             : null,
-        saved: document.type === 'budget' ? (document.saved ?? true) : true,
+        saved: needsExplicitSave(document.type) ? (document.saved ?? true) : true,
       }));
 
-      return normalizedDocuments.length > 0 ? normalizedDocuments : [createDocument()];
+      return normalizedDocuments;
     } catch {
-      return [createDocument()];
+      return [];
     }
   });
   const [currentPage, setCurrentPage] = useState('home');
-  const [selectedId, setSelectedId] = useState(() => documents[0]?.id);
+  const [selectedId, setSelectedId] = useState(null);
   const [tableRows, setTableRows] = useState(3);
   const [tableColumns, setTableColumns] = useState(3);
+  const [showTableTools, setShowTableTools] = useState(false);
+  const [showFormulaPicker, setShowFormulaPicker] = useState(false);
+  const [formulaSuggestions, setFormulaSuggestions] = useState(emptyFormulaSuggestions);
+  const activeTableCellRef = useRef(null);
+  const formulaEditingCellRef = useRef(null);
+  const formulaSuggestionsRef = useRef(emptyFormulaSuggestions);
   const [showReminderPicker, setShowReminderPicker] = useState(false);
   const [reminderDraft, setReminderDraft] = useState(toDateInputValue(new Date()));
   const [searchTerm, setSearchTerm] = useState('');
   const [showHistory, setShowHistory] = useState(false);
   const [showBudgetPreview, setShowBudgetPreview] = useState(false);
+  const [showTextPreview, setShowTextPreview] = useState(false);
+  const [textExportData, setTextExportData] = useState(null);
   const [showTemplatePicker, setShowTemplatePicker] = useState(false);
   const [showSaveTemplateModal, setShowSaveTemplateModal] = useState(false);
   const [templateNameDraft, setTemplateNameDraft] = useState('');
@@ -246,9 +297,17 @@ function App() {
       return [];
     }
   });
+  const [budgetBaseline, setBudgetBaseline] = useState('');
+  const [editorBaseline, setEditorBaseline] = useState('');
   const [editingUnitPriceId, setEditingUnitPriceId] = useState(null);
   const [unitPriceDraft, setUnitPriceDraft] = useState('');
-  const [budgetBaseline, setBudgetBaseline] = useState('');
+  const [formatStates, setFormatStates] = useState({
+    bold: false,
+    italic: false,
+    underline: false,
+    unorderedList: false,
+    orderedList: false,
+  });
   const editorRef = useRef(null);
   const logoInputRef = useRef(null);
   const commercialTableRef = useRef(null);
@@ -268,16 +327,10 @@ function App() {
   const isBudget = selectedDocument?.type === 'budget';
   const isCommercial = selectedDocument?.type === 'budget' || selectedDocument?.type === 'order';
   const savedPageDocuments = useMemo(
-    () => pageDocuments.filter((document) => document.type !== 'budget' || document.saved),
+    () => pageDocuments.filter((document) => !needsExplicitSave(document.type) || document.saved),
     [pageDocuments],
   );
-  const isBudgetDirty = useMemo(() => {
-    if (!isBudget || !selectedDocument) {
-      return false;
-    }
 
-    return serializeBudgetDocument(selectedDocument) !== budgetBaseline;
-  }, [isBudget, selectedDocument, budgetBaseline]);
   const filteredDocuments = useMemo(() => {
     const normalizedSearch = searchTerm.trim().toLocaleLowerCase('pt-BR');
 
@@ -299,7 +352,7 @@ function App() {
 
   useEffect(() => {
     const persistedDocuments = documents.filter(
-      (document) => document.type !== 'budget' || document.saved,
+      (document) => !needsExplicitSave(document.type) || document.saved,
     );
     localStorage.setItem(STORAGE_KEY, JSON.stringify(persistedDocuments));
   }, [documents]);
@@ -309,12 +362,20 @@ function App() {
   }, [budgetTemplates]);
 
   useEffect(() => {
-    if (selectedDocument?.type === 'budget') {
+    if (selectedDocument?.type === 'budget' || selectedDocument?.type === 'order') {
       setBudgetBaseline(serializeBudgetDocument(selectedDocument));
+      setEditorBaseline('');
+      return;
+    }
+
+    if (selectedDocument?.type === 'text' || selectedDocument?.type === 'note') {
+      setEditorBaseline(serializeEditorDocument(selectedDocument));
+      setBudgetBaseline('');
       return;
     }
 
     setBudgetBaseline('');
+    setEditorBaseline('');
   }, [selectedDocument?.id]);
 
   useEffect(() => {
@@ -328,7 +389,86 @@ function App() {
     setReminderDraft(selectedDocument?.reminderDate ?? toDateInputValue(new Date()));
     setEditingUnitPriceId(null);
     setUnitPriceDraft('');
+    setFormatStates({
+      bold: false,
+      italic: false,
+      underline: false,
+      unorderedList: false,
+      orderedList: false,
+    });
+    setShowTableTools(false);
+    setShowFormulaPicker(false);
+    setFormulaSuggestions(emptyFormulaSuggestions);
+    formulaSuggestionsRef.current = emptyFormulaSuggestions;
+    activeTableCellRef.current = null;
+    formulaEditingCellRef.current = null;
   }, [selectedDocument?.id, selectedDocument?.reminderDate]);
+
+  const updateFormatStates = () => {
+    const editor = editorRef.current;
+    const selection = window.getSelection();
+
+    if (!editor || !selection || selection.rangeCount === 0) {
+      setFormatStates({
+        bold: false,
+        italic: false,
+        underline: false,
+        unorderedList: false,
+        orderedList: false,
+      });
+      return;
+    }
+
+    const { anchorNode, focusNode } = selection;
+
+    if (
+      !anchorNode ||
+      !focusNode ||
+      !editor.contains(anchorNode) ||
+      !editor.contains(focusNode)
+    ) {
+      setFormatStates({
+        bold: false,
+        italic: false,
+        underline: false,
+        unorderedList: false,
+        orderedList: false,
+      });
+      return;
+    }
+
+    setFormatStates({
+      bold: document.queryCommandState('bold'),
+      italic: document.queryCommandState('italic'),
+      underline: document.queryCommandState('underline'),
+      unorderedList: document.queryCommandState('insertUnorderedList'),
+      orderedList: document.queryCommandState('insertOrderedList'),
+    });
+  };
+
+  useEffect(() => {
+    const editor = editorRef.current;
+
+    if (!editor || isNote || isCommercial) {
+      return undefined;
+    }
+
+    const handleSelectionUpdate = () => {
+      updateFormatStates();
+    };
+
+    document.addEventListener('selectionchange', handleSelectionUpdate);
+    editor.addEventListener('keyup', handleSelectionUpdate);
+    editor.addEventListener('mouseup', handleSelectionUpdate);
+    editor.addEventListener('focus', handleSelectionUpdate);
+
+    return () => {
+      document.removeEventListener('selectionchange', handleSelectionUpdate);
+      editor.removeEventListener('keyup', handleSelectionUpdate);
+      editor.removeEventListener('mouseup', handleSelectionUpdate);
+      editor.removeEventListener('focus', handleSelectionUpdate);
+    };
+  }, [selectedDocument?.id, isNote, isCommercial]);
 
   const updateSelectedDocument = (updates) => {
     if (!selectedDocument) {
@@ -341,7 +481,7 @@ function App() {
           ? {
               ...document,
               ...updates,
-              ...(document.type === 'budget' ? {} : { updatedAt: new Date().toISOString() }),
+              ...(needsExplicitSave(document.type) ? {} : { updatedAt: new Date().toISOString() }),
             }
           : document,
       ),
@@ -369,11 +509,19 @@ function App() {
   };
 
   const handleRequestNewBudget = () => {
-    if (currentPage === 'budget' && !confirmBudgetLeave()) {
+    if (currentPage === 'budget' && !confirmDocumentLeave()) {
       return;
     }
 
     setShowTemplatePicker(true);
+  };
+
+  const handleRequestNewDocument = () => {
+    if (!confirmDocumentLeave()) {
+      return;
+    }
+
+    handleCreateDocument(currentPage);
   };
 
   const handleCreateBudgetWithTemplate = (budgetTemplate = null) => {
@@ -381,8 +529,8 @@ function App() {
     setShowTemplatePicker(false);
   };
 
-  const discardBudgetChanges = () => {
-    if (!selectedDocument || selectedDocument.type !== 'budget') {
+  const discardCommercialChanges = () => {
+    if (!selectedDocument || (selectedDocument.type !== 'budget' && selectedDocument.type !== 'order')) {
       return;
     }
 
@@ -408,14 +556,76 @@ function App() {
     );
   };
 
-  const confirmBudgetLeave = () => {
-    if (!selectedDocument || selectedDocument.type !== 'budget') {
+  const discardEditorChanges = () => {
+    if (!selectedDocument || (selectedDocument.type !== 'text' && selectedDocument.type !== 'note')) {
+      return;
+    }
+
+    if (!selectedDocument.saved) {
+      setDocuments((currentDocuments) =>
+        currentDocuments.filter((document) => document.id !== selectedDocument.id),
+      );
+      return;
+    }
+
+    if (!editorBaseline) {
+      return;
+    }
+
+    const baselineDocument = JSON.parse(editorBaseline);
+
+    setDocuments((currentDocuments) =>
+      currentDocuments.map((document) =>
+        document.id === selectedDocument.id
+          ? {
+              ...document,
+              title: baselineDocument.title,
+              content: baselineDocument.content,
+              reminderDate: baselineDocument.reminderDate,
+            }
+          : document,
+      ),
+    );
+
+    if (editorRef.current) {
+      editorRef.current.innerHTML = baselineDocument.content ?? '';
+    }
+  };
+
+  const isDocumentDirty = () => {
+    if (!selectedDocument) {
+      return false;
+    }
+
+    if (selectedDocument.type === 'budget' || selectedDocument.type === 'order') {
+      return serializeBudgetDocument(selectedDocument) !== budgetBaseline;
+    }
+
+    if (selectedDocument.type === 'text' || selectedDocument.type === 'note') {
+      const currentSnapshot = JSON.stringify({
+        title: selectedDocument.title,
+        content: editorRef.current?.innerHTML ?? selectedDocument.content,
+        reminderDate: selectedDocument.reminderDate,
+      });
+
+      return currentSnapshot !== editorBaseline;
+    }
+
+    return false;
+  };
+
+  const confirmDocumentLeave = () => {
+    if (!selectedDocument || !needsExplicitSave(selectedDocument.type)) {
       return true;
     }
 
-    if (!isBudgetDirty) {
+    if (!isDocumentDirty()) {
       if (!selectedDocument.saved) {
-        discardBudgetChanges();
+        if (selectedDocument.type === 'text' || selectedDocument.type === 'note') {
+          discardEditorChanges();
+        } else {
+          discardCommercialChanges();
+        }
       }
 
       return true;
@@ -425,15 +635,39 @@ function App() {
       return false;
     }
 
-    discardBudgetChanges();
+    if (selectedDocument.type === 'text' || selectedDocument.type === 'note') {
+      discardEditorChanges();
+    } else {
+      discardCommercialChanges();
+    }
+
     return true;
   };
 
-  const handleOpenBudgetHistory = () => {
-    setCurrentPage('budget');
+  const handleOpenPageHistory = (pageId) => {
+    if (currentPage !== 'home' && !confirmDocumentLeave()) {
+      return;
+    }
+
+    setCurrentPage(pageId);
     setShowHistory(true);
     setSearchTerm('');
     setSelectedId(null);
+  };
+
+  const handleRequestNewFromHome = (pageId) => {
+    if (!confirmDocumentLeave()) {
+      return;
+    }
+
+    if (pageId === 'budget') {
+      setCurrentPage('budget');
+      setShowHistory(false);
+      setShowTemplatePicker(true);
+      return;
+    }
+
+    handleCreateDocument(pageId);
   };
 
   const handleSaveTemplate = () => {
@@ -470,13 +704,28 @@ function App() {
     handleCreateDocument(type);
   };
 
-  const handleOpenPage = (pageId) => {
-    handleCreateDocument(pageId);
+  const handleSaveCommercial = () => {
+    if (!selectedDocument || (selectedDocument.type !== 'budget' && selectedDocument.type !== 'order')) {
+      return;
+    }
+
+    const savedDocument = {
+      ...selectedDocument,
+      saved: true,
+      updatedAt: new Date().toISOString(),
+    };
+
+    setDocuments((currentDocuments) =>
+      currentDocuments.map((document) =>
+        document.id === selectedDocument.id ? savedDocument : document,
+      ),
+    );
+    setBudgetBaseline(serializeBudgetDocument(savedDocument));
   };
 
   const handleToggleHistory = () => {
-    if (!showHistory && currentPage === 'budget') {
-      if (!confirmBudgetLeave()) {
+    if (!showHistory && needsExplicitSave(currentPage)) {
+      if (!confirmDocumentLeave()) {
         return;
       }
 
@@ -498,13 +747,14 @@ function App() {
   };
 
   const handleBackToHome = () => {
-    if (!confirmBudgetLeave()) {
+    if (!confirmDocumentLeave()) {
       return;
     }
 
     setCurrentPage('home');
     setShowHistory(false);
     setSearchTerm('');
+    setSelectedId(null);
   };
 
   const handleSelectDocument = (documentId) => {
@@ -512,7 +762,7 @@ function App() {
       return;
     }
 
-    if (!confirmBudgetLeave()) {
+    if (!confirmDocumentLeave()) {
       return;
     }
 
@@ -520,12 +770,18 @@ function App() {
   };
 
   const handleSaveBudget = () => {
-    if (!selectedDocument || selectedDocument.type !== 'budget') {
+    handleSaveCommercial();
+  };
+
+  const handleSave = () => {
+    if (!selectedDocument || (selectedDocument.type !== 'text' && selectedDocument.type !== 'note')) {
       return;
     }
 
+    const content = editorRef.current?.innerHTML ?? '';
     const savedDocument = {
       ...selectedDocument,
+      content,
       saved: true,
       updatedAt: new Date().toISOString(),
     };
@@ -535,13 +791,7 @@ function App() {
         document.id === selectedDocument.id ? savedDocument : document,
       ),
     );
-    setBudgetBaseline(serializeBudgetDocument(savedDocument));
-  };
-
-  const handleSave = () => {
-    updateSelectedDocument({
-      content: editorRef.current?.innerHTML ?? '',
-    });
+    setEditorBaseline(serializeEditorDocument(savedDocument));
   };
 
   const handleSetReminder = () => {
@@ -648,6 +898,36 @@ function App() {
     setShowBudgetPreview(true);
   };
 
+  const getTextHtmlForExport = () => {
+    const editor = editorRef.current;
+
+    if (editor) {
+      editor.querySelectorAll('table.editor-table').forEach((table) => {
+        upgradeEditorTable(table);
+        refreshTableFormulas(table);
+      });
+    }
+
+    return editor?.innerHTML ?? selectedDocument?.content ?? '';
+  };
+
+  const buildTextExportData = () => getTextExportData(selectedDocument, getTextHtmlForExport());
+
+  const handleOpenTextPreview = () => {
+    setTextExportData(buildTextExportData());
+    setShowTextPreview(true);
+  };
+
+  const handleExportTextPdf = () => {
+    exportTextPdf(selectedDocument, getTextHtmlForExport());
+    setShowTextPreview(false);
+  };
+
+  const handleExportTextExcel = () => {
+    exportTextExcel(selectedDocument, getTextHtmlForExport());
+    setShowTextPreview(false);
+  };
+
   const hasCodeBeforeDescription =
     isCommercial &&
     selectedDocument?.commercialData.visibleColumns.includes('code') &&
@@ -702,7 +982,8 @@ function App() {
 
     const samePageRemaining = remainingDocuments.filter(
       (document) =>
-        document.type === documentToDelete.type && (document.type !== 'budget' || document.saved),
+        document.type === documentToDelete.type &&
+        (!needsExplicitSave(document.type) || document.saved),
     );
 
     setSelectedId(samePageRemaining[0]?.id ?? null);
@@ -719,6 +1000,9 @@ function App() {
   const applyFormat = (command, value = null) => {
     editorRef.current?.focus();
     document.execCommand(command, false, value);
+    requestAnimationFrame(() => {
+      updateFormatStates();
+    });
   };
 
   const applyFontSize = (size) => {
@@ -734,17 +1018,340 @@ function App() {
   const handleInsertTable = () => {
     const rows = Math.max(1, Math.min(Number(tableRows) || 1, 12));
     const columns = Math.max(1, Math.min(Number(tableColumns) || 1, 8));
-    const cells = Array.from({ length: columns }, () => '<td><br></td>').join('');
-    const tableBody = Array.from({ length: rows }, () => `<tr>${cells}</tr>`).join('');
 
-    applyFormat('insertHTML', `<table><tbody>${tableBody}</tbody></table><p><br></p>`);
+    applyFormat('insertHTML', buildEditorTableHtml(rows, columns));
   };
 
-  const shouldShowBudgetEditor =
-    selectedDocument?.type === 'budget' && (!showHistory || selectedDocument.saved);
+  const applySuggestionToCell = (cell, formulaItem) => {
+    if (!cell) {
+      return;
+    }
+
+    applyFormulaSuggestion(cell, formulaItem, cell.textContent);
+    activeTableCellRef.current = cell;
+    formulaEditingCellRef.current = cell;
+    setFormulaSuggestions(emptyFormulaSuggestions);
+    formulaSuggestionsRef.current = emptyFormulaSuggestions;
+
+    const table = cell.closest('table');
+
+    if (table) {
+      refreshTableFormulas(table);
+      updateFormulaPickMode(table, cell);
+    }
+
+    requestAnimationFrame(() => {
+      setFormulaCellCaretAtEnd(cell);
+      editorRef.current?.focus();
+    });
+  };
+
+  const updateFormulaSuggestions = (cell) => {
+    if (!cell) {
+      setFormulaSuggestions(emptyFormulaSuggestions);
+      formulaSuggestionsRef.current = emptyFormulaSuggestions;
+      return;
+    }
+
+    const suggestions = getFormulaSuggestions(cell.textContent);
+
+    if (suggestions.length === 0) {
+      setFormulaSuggestions(emptyFormulaSuggestions);
+      formulaSuggestionsRef.current = emptyFormulaSuggestions;
+      return;
+    }
+
+    const rect = cell.getBoundingClientRect();
+    const nextSuggestions = {
+      open: true,
+      items: suggestions,
+      activeIndex: 0,
+      top: rect.bottom + 4,
+      left: rect.left,
+      width: Math.max(rect.width, 220),
+    };
+
+    setFormulaSuggestions(nextSuggestions);
+    formulaSuggestionsRef.current = nextSuggestions;
+  };
+
+  const handleInsertTextTableFunction = (formulaItem) => {
+    const editor = editorRef.current;
+    const cell = getActiveTableCell(editor, activeTableCellRef.current);
+
+    if (!cell || !editor?.contains(cell)) {
+      window.alert('Selecione uma célula da tabela primeiro.');
+      return;
+    }
+
+    applySuggestionToCell(cell, formulaItem);
+    setShowFormulaPicker(false);
+  };
+
+  useEffect(() => {
+    const editor = editorRef.current;
+
+    if (!editor || isNote || isCommercial) {
+      return undefined;
+    }
+
+    editor.querySelectorAll('table.editor-table').forEach((table) => {
+      upgradeEditorTable(table);
+      table.querySelectorAll('tbody td.formula-cell, tbody td:not(.row-header)').forEach((cell) => {
+        if (!cell.dataset.formula) {
+          applyTableCellFormula(cell);
+        }
+      });
+      refreshTableFormulas(table);
+    });
+
+    const getTableDataCell = (target) =>
+      target.closest('td.formula-cell, table.editor-table tbody td:not(.row-header)');
+
+    const handlePointerUp = (event) => {
+      const cell = getTableDataCell(event.target);
+
+      if (!cell || !editor.contains(cell)) {
+        return;
+      }
+
+      if (formulaEditingCellRef.current && formulaEditingCellRef.current !== cell) {
+        return;
+      }
+
+      activeTableCellRef.current = cell;
+      updateFormulaSuggestions(cell);
+    };
+
+    const handleMouseDown = (event) => {
+      const clickedCell = getTableDataCell(event.target);
+
+      if (!clickedCell || !editor.contains(clickedCell)) {
+        return;
+      }
+
+      const editingCell = formulaEditingCellRef.current;
+
+      if (!editingCell || editingCell === clickedCell || !editor.contains(editingCell)) {
+        return;
+      }
+
+      if (!canPickCellReference(getCellRawText(editingCell))) {
+        return;
+      }
+
+      event.preventDefault();
+      event.stopPropagation();
+
+      insertCellReferenceInFormula(editingCell, clickedCell);
+      activeTableCellRef.current = editingCell;
+      updateFormulaPickMode(editingCell.closest('table'), editingCell);
+
+      requestAnimationFrame(() => {
+        setFormulaCellCaretAtEnd(editingCell);
+        editor.focus();
+        updateFormulaSuggestions(editingCell);
+      });
+    };
+
+    const handleSelectionChange = () => {
+      const cell = getActiveTableCell(editor, null);
+
+      if (cell) {
+        activeTableCellRef.current = cell;
+        updateFormulaSuggestions(cell);
+      }
+    };
+
+    const handleInput = () => {
+      const cell = getActiveTableCell(editor, activeTableCellRef.current);
+
+      if (!cell) {
+        setFormulaSuggestions(emptyFormulaSuggestions);
+        return;
+      }
+
+      activeTableCellRef.current = cell;
+      formulaEditingCellRef.current = cell;
+      updateFormulaPickMode(cell.closest('table'), cell);
+      updateFormulaSuggestions(cell);
+    };
+
+    const handleKeyDown = (event) => {
+      const currentSuggestions = formulaSuggestionsRef.current;
+      const cell = getActiveTableCell(editor, activeTableCellRef.current);
+
+      if (event.key === 'Enter' && cell) {
+        event.preventDefault();
+
+        const rawText = getCellRawText(cell);
+
+        if (isFormula(rawText) && !isIncompleteFormula(rawText)) {
+          commitTableCellFormula(cell);
+          formulaEditingCellRef.current = null;
+          setFormulaSuggestions(emptyFormulaSuggestions);
+          formulaSuggestionsRef.current = emptyFormulaSuggestions;
+          return;
+        }
+
+        if (currentSuggestions.open && currentSuggestions.items.length > 0) {
+          const selectedSuggestion = currentSuggestions.items[currentSuggestions.activeIndex];
+
+          if (selectedSuggestion) {
+            applySuggestionToCell(cell, selectedSuggestion);
+          }
+
+          return;
+        }
+
+        commitTableCellFormula(cell);
+        formulaEditingCellRef.current = null;
+        setFormulaSuggestions(emptyFormulaSuggestions);
+        formulaSuggestionsRef.current = emptyFormulaSuggestions;
+        return;
+      }
+
+      if (!currentSuggestions.open) {
+        return;
+      }
+
+      if (event.key === 'ArrowDown') {
+        event.preventDefault();
+        setFormulaSuggestions((current) => {
+          const next = {
+            ...current,
+            activeIndex: (current.activeIndex + 1) % current.items.length,
+          };
+          formulaSuggestionsRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (event.key === 'ArrowUp') {
+        event.preventDefault();
+        setFormulaSuggestions((current) => {
+          const next = {
+            ...current,
+            activeIndex: (current.activeIndex - 1 + current.items.length) % current.items.length,
+          };
+          formulaSuggestionsRef.current = next;
+          return next;
+        });
+        return;
+      }
+
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        setFormulaSuggestions(emptyFormulaSuggestions);
+        formulaSuggestionsRef.current = emptyFormulaSuggestions;
+        return;
+      }
+
+      if (event.key === 'Enter' || event.key === 'Tab') {
+        event.preventDefault();
+        const selectedSuggestion = currentSuggestions.items[currentSuggestions.activeIndex];
+
+        if (cell && selectedSuggestion) {
+          applySuggestionToCell(cell, selectedSuggestion);
+        }
+      }
+    };
+
+    const handleFocusIn = (event) => {
+      const cell = getTableDataCell(event.target);
+
+      if (!cell || !editor.contains(cell)) {
+        return;
+      }
+
+      activeTableCellRef.current = cell;
+      formulaEditingCellRef.current = cell;
+      prepareTableCellForEdit(cell);
+      updateFormulaPickMode(cell.closest('table'), cell);
+      updateFormulaSuggestions(cell);
+    };
+
+    const handleFocusOut = (event) => {
+      const relatedTarget = event.relatedTarget;
+      const cell = getTableDataCell(event.target);
+
+      if (!cell || !editor.contains(cell)) {
+        return;
+      }
+
+      if (relatedTarget?.closest?.('.table-tools') || relatedTarget?.closest?.('.formula-suggestions')) {
+        return;
+      }
+
+      if (formulaEditingCellRef.current === cell && relatedTarget) {
+        const relatedCell = getTableDataCell(relatedTarget);
+
+        if (relatedCell && relatedCell !== cell && canPickCellReference(getCellRawText(cell))) {
+          return;
+        }
+      }
+
+      applyTableCellFormula(cell);
+
+      const table = cell.closest('table');
+
+      if (table) {
+        refreshTableFormulas(table);
+      }
+
+      formulaEditingCellRef.current = null;
+      updateFormulaPickMode(table, null);
+
+      setFormulaSuggestions(emptyFormulaSuggestions);
+      formulaSuggestionsRef.current = emptyFormulaSuggestions;
+    };
+
+    const handlePaste = (event) => {
+      const cell = getTableDataCell(event.target);
+
+      if (!cell || !editor.contains(cell)) {
+        return;
+      }
+
+      requestAnimationFrame(() => {
+        processTableCellPaste(cell);
+        activeTableCellRef.current = cell;
+      });
+    };
+
+    editor.addEventListener('mousedown', handleMouseDown, true);
+    editor.addEventListener('mouseup', handlePointerUp);
+    editor.addEventListener('input', handleInput);
+    editor.addEventListener('keydown', handleKeyDown, true);
+    editor.addEventListener('focusin', handleFocusIn);
+    editor.addEventListener('focusout', handleFocusOut);
+    editor.addEventListener('paste', handlePaste);
+    document.addEventListener('selectionchange', handleSelectionChange);
+
+    return () => {
+      editor.removeEventListener('mousedown', handleMouseDown, true);
+      editor.removeEventListener('mouseup', handlePointerUp);
+      editor.removeEventListener('input', handleInput);
+      editor.removeEventListener('keydown', handleKeyDown, true);
+      editor.removeEventListener('focusin', handleFocusIn);
+      editor.removeEventListener('focusout', handleFocusOut);
+      editor.removeEventListener('paste', handlePaste);
+      document.removeEventListener('selectionchange', handleSelectionChange);
+    };
+  }, [selectedDocument?.id, isNote, isCommercial]);
+
+  const shouldShowPersistedEditor =
+    selectedDocument &&
+    needsExplicitSave(selectedDocument.type) &&
+    (!showHistory || selectedDocument.saved);
   const shouldShowEditor =
-    selectedDocument && (selectedDocument.type !== 'budget' || shouldShowBudgetEditor);
-  const showBudgetHistoryEmpty = currentPage === 'budget' && showHistory && !shouldShowBudgetEditor;
+    selectedDocument &&
+    (!needsExplicitSave(selectedDocument.type) || shouldShowPersistedEditor);
+  const showHistoryEmpty =
+    showHistory &&
+    needsExplicitSave(currentPage) &&
+    !shouldShowEditor;
 
   return (
     <main className={`app ${currentPage === 'home' ? 'app-home' : ''}`}>
@@ -769,10 +1376,11 @@ function App() {
             <button
               className="primary-button"
               onClick={() =>
-                currentPage === 'budget' ? handleRequestNewBudget() : handleCreateDocument(currentPage)
+                currentPage === 'budget' ? handleRequestNewBudget() : handleRequestNewDocument()
               }
+              type="button"
             >
-              {currentPage === 'budget' ? 'Novo' : createLabels[currentPage]}
+              Novo
             </button>
           </div>
         )}
@@ -800,32 +1408,27 @@ function App() {
           </div>
 
           <div className="home-cards">
-            {pages.map((page) =>
-              page.id === 'budget' ? (
-                <article className="home-card budget" key={page.id}>
-                  <span>{page.title}</span>
-                  <strong>
-                    {documents.filter((document) => document.type === 'budget' && document.saved).length}
-                  </strong>
-                  <p>{page.description}</p>
-                  <div className="home-card-actions">
-                    <button onClick={handleOpenBudgetHistory} type="button">
-                      Histórico
-                    </button>
-                    <button onClick={handleRequestNewBudget} type="button">
-                      Novo
-                    </button>
-                  </div>
-                </article>
-              ) : (
-                <button className={`home-card ${page.id}`} key={page.id} onClick={() => handleOpenPage(page.id)}>
-                  <span>{page.title}</span>
-                  <strong>{documents.filter((document) => document.type === page.id).length}</strong>
-                  <p>{page.description}</p>
-                  <small>{page.buttonLabel}</small>
-                </button>
-              ),
-            )}
+            {pages.map((page) => (
+              <article className={`home-card ${page.id}`} key={page.id}>
+                <span>{page.title}</span>
+                <strong>
+                  {
+                    documents.filter(
+                      (document) => document.type === page.id && document.saved,
+                    ).length
+                  }
+                </strong>
+                <p>{page.description}</p>
+                <div className="home-card-actions">
+                  <button onClick={() => handleOpenPageHistory(page.id)} type="button">
+                    Histórico
+                  </button>
+                  <button onClick={() => handleRequestNewFromHome(page.id)} type="button">
+                    Novo
+                  </button>
+                </div>
+              </article>
+            ))}
           </div>
         </section>
       ) : (
@@ -1123,27 +1726,31 @@ function App() {
               </div>
 
               <div className="commercial-summary">
-                {selectedDocument?.type === 'budget' && (
+                {isCommercial && (
                   <div className="export-actions">
-                    <button className="primary-button budget-save-button" onClick={handleSaveBudget} type="button">
+                    <button className="primary-button budget-save-button" onClick={handleSaveCommercial} type="button">
                       Salvar
                     </button>
-                    <button className="export-button preview" onClick={handleOpenBudgetPreview} type="button">
-                      Visualizar
-                    </button>
-                    <button className="export-button" onClick={handleExportPdf} type="button">
-                      Salvar PDF
-                    </button>
-                    <button className="export-button excel" onClick={handleExportExcel} type="button">
-                      Salvar Excel
-                    </button>
-                    <button
-                      className="export-button template"
-                      onClick={() => setShowSaveTemplateModal(true)}
-                      type="button"
-                    >
-                      Salvar modelo
-                    </button>
+                    {selectedDocument?.type === 'budget' && (
+                      <>
+                        <button className="export-button preview" onClick={handleOpenBudgetPreview} type="button">
+                          Visualizar
+                        </button>
+                        <button className="export-button" onClick={handleExportPdf} type="button">
+                          Salvar PDF
+                        </button>
+                        <button className="export-button excel" onClick={handleExportExcel} type="button">
+                          Salvar Excel
+                        </button>
+                        <button
+                          className="export-button template"
+                          onClick={() => setShowSaveTemplateModal(true)}
+                          type="button"
+                        >
+                          Salvar modelo
+                        </button>
+                      </>
+                    )}
                   </div>
                 )}
                 <button onClick={handleAddCommercialRow} type="button">
@@ -1212,48 +1819,108 @@ function App() {
               </div>
 
               <div className="toolbar-group">
-                <button onClick={() => applyFormat('bold')} type="button">
+                <button
+                  aria-pressed={formatStates.bold}
+                  className={formatStates.bold ? 'active' : ''}
+                  onClick={() => applyFormat('bold')}
+                  type="button"
+                >
                   Negrito
                 </button>
-                <button onClick={() => applyFormat('italic')} type="button">
+                <button
+                  aria-pressed={formatStates.italic}
+                  className={formatStates.italic ? 'active' : ''}
+                  onClick={() => applyFormat('italic')}
+                  type="button"
+                >
                   Italico
                 </button>
-                <button onClick={() => applyFormat('underline')} type="button">
+                <button
+                  aria-pressed={formatStates.underline}
+                  className={formatStates.underline ? 'active' : ''}
+                  onClick={() => applyFormat('underline')}
+                  type="button"
+                >
                   Sublinhado
                 </button>
-                <button onClick={() => applyFormat('insertUnorderedList')} type="button">
+                <button
+                  aria-pressed={formatStates.unorderedList}
+                  className={formatStates.unorderedList ? 'active' : ''}
+                  onClick={() => applyFormat('insertUnorderedList')}
+                  type="button"
+                >
                   Marcadores
                 </button>
-                <button onClick={() => applyFormat('insertOrderedList')} type="button">
+                <button
+                  aria-pressed={formatStates.orderedList}
+                  className={formatStates.orderedList ? 'active' : ''}
+                  onClick={() => applyFormat('insertOrderedList')}
+                  type="button"
+                >
                   Lista numerada
                 </button>
               </div>
 
               <div className="toolbar-group table-tools">
-                <label>
-                  Linhas
-                  <input
-                    max="12"
-                    min="1"
-                    onChange={(event) => setTableRows(event.target.value)}
-                    type="number"
-                    value={tableRows}
-                  />
-                </label>
-                <label>
-                  Colunas
-                  <input
-                    max="8"
-                    min="1"
-                    onChange={(event) => setTableColumns(event.target.value)}
-                    type="number"
-                    value={tableColumns}
-                  />
-                </label>
-                <button onClick={handleInsertTable} type="button">
-                  Criar tabela
-                </button>
+                {!showTableTools ? (
+                  <button onClick={() => setShowTableTools(true)} type="button">
+                    Criar tabela
+                  </button>
+                ) : (
+                  <>
+                    <label>
+                      Linhas
+                      <input
+                        max="12"
+                        min="1"
+                        onChange={(event) => setTableRows(event.target.value)}
+                        type="number"
+                        value={tableRows}
+                      />
+                    </label>
+                    <label>
+                      Colunas
+                      <input
+                        max="8"
+                        min="1"
+                        onChange={(event) => setTableColumns(event.target.value)}
+                        type="number"
+                        value={tableColumns}
+                      />
+                    </label>
+                    <button onClick={handleInsertTable} type="button">
+                      Inserir tabela
+                    </button>
+                    <button onClick={() => setShowFormulaPicker((isOpen) => !isOpen)} type="button">
+                      Inserir função
+                    </button>
+                    {showFormulaPicker &&
+                      excelFunctions.map((formulaItem) => (
+                        <button
+                          className="formula-option"
+                          key={formulaItem.id}
+                          onMouseDown={(event) => event.preventDefault()}
+                          onClick={() => handleInsertTextTableFunction(formulaItem)}
+                          type="button"
+                        >
+                          <strong>{formulaItem.label}</strong>
+                          <span>{formulaItem.description}</span>
+                        </button>
+                      ))}
+                    <button
+                      className="table-tools-cancel"
+                      onClick={() => {
+                        setShowTableTools(false);
+                        setShowFormulaPicker(false);
+                      }}
+                      type="button"
+                    >
+                      Cancelar
+                    </button>
+                  </>
+                )}
               </div>
+
             </div>
               )}
 
@@ -1264,10 +1931,52 @@ function App() {
                 ref={editorRef}
                 suppressContentEditableWarning
               />
+
+              {formulaSuggestions.open && (
+                <ul
+                  className="formula-suggestions"
+                  onMouseDown={(event) => event.preventDefault()}
+                  style={{
+                    top: formulaSuggestions.top,
+                    left: formulaSuggestions.left,
+                    width: formulaSuggestions.width,
+                  }}
+                >
+                  {formulaSuggestions.items.map((formulaItem, index) => (
+                    <li
+                      className={index === formulaSuggestions.activeIndex ? 'active' : ''}
+                      key={formulaItem.id}
+                      onClick={() => {
+                        const cell = getActiveTableCell(editorRef.current, activeTableCellRef.current);
+
+                        if (cell) {
+                          applySuggestionToCell(cell, formulaItem);
+                        }
+                      }}
+                    >
+                      <strong>{formulaItem.label}</strong>
+                      <span>{formulaItem.description}</span>
+                    </li>
+                  ))}
+                </ul>
+              )}
             </>
           )}
 
           <div className="actions">
+            {selectedDocument?.type === 'text' && (
+              <div className="text-export-actions">
+                <button className="export-button preview" onClick={handleOpenTextPreview} type="button">
+                  Visualizar
+                </button>
+                <button className="export-button" onClick={handleExportTextPdf} type="button">
+                  Salvar PDF
+                </button>
+                <button className="export-button excel" onClick={handleExportTextExcel} type="button">
+                  Salvar Excel
+                </button>
+              </div>
+            )}
             {isNote && (
               <button
                 className="reminder-button"
@@ -1301,13 +2010,32 @@ function App() {
             </div>
           )}
         </section>
-        ) : showBudgetHistoryEmpty ? (
+        ) : showHistoryEmpty ? (
         <section className="editor-panel empty-editor">
-          <p>Selecione um orçamento no histórico ou crie um novo.</p>
+          <p>
+            {currentPage === 'budget'
+              ? 'Selecione um orçamento no histórico ou crie um novo.'
+              : currentPage === 'note'
+                ? 'Selecione uma nota no histórico ou crie uma nova.'
+                : currentPage === 'order'
+                  ? 'Selecione um pedido no histórico ou crie um novo.'
+                  : currentPage === 'text'
+                    ? 'Selecione um texto no histórico ou crie um novo.'
+                    : 'Selecione um item no histórico ou crie um novo.'}
+          </p>
         </section>
         ) : null}
       </section>
       )}
+      {showTextPreview && textExportData && selectedDocument?.type === 'text' && (
+        <TextPreview
+          exportData={textExportData}
+          onClose={() => setShowTextPreview(false)}
+          onExportExcel={handleExportTextExcel}
+          onExportPdf={handleExportTextPdf}
+        />
+      )}
+
       {showBudgetPreview && selectedDocument?.type === 'budget' && (
         <CommercialPreview
           commercialColumns={commercialColumns}
